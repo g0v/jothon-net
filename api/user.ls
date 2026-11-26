@@ -51,13 +51,23 @@ api.put \/me/su/:id, (req, res) ->
 api.delete \/me/jothon-app/:key, (req, res) ->
   if !req.user or !req.user.key or !req.body => return aux.r400 res
   if !req.params.key => return aux.r400 res
-  io.query "update app set (deleted) = (true) where key = $1", [+req.params.key]
-    .then -> io.query "select app_id from app where key = $1", [+req.params.key]
+  io.query(
+  "update app set (deleted) = (true) where key = $1 and owner = $2 and deleted is not true returning app_id"
+  [+req.params.key, req.user.key])
     .then (r={}) ->
-      if !r.rows or !r.rows.0 => return null
-      io.query "delete from oidcmodel where id = $1", [+req.params.key]
+      if !r.rows or !r.rows.0 => return aux.reject 404
+      io.query "delete from oidcmodel where id = $1", [r.rows.0.app_id]
     .then -> res.send!
     .catch aux.error-handler res
+
+check-app = ({name, callback}) ->
+  if !name or !("#name".trim!) => return false
+  if !callback => return false
+  try
+    url = new URL("#callback")
+  catch e
+    return false
+  return url.protocol in <[http: https:]>
 
 update-app = (req, res, app) ->
   io.query "select key from oidcmodel where id = $1", [app.client_id]
@@ -65,16 +75,15 @@ update-app = (req, res, app) ->
       if !r.rows or !r.rows.length =>
         io.query "insert into oidcmodel (id,payload) values ($1, $2)", [app.client_id, app]
       else => io.query "update oidcmodel set payload = $2 where id = $1", [app.client_id, app]
-    .then -> res.send!
-    .catch aux.error-handler res
 
 api.put \/me/jothon-app/:key, (req, res) ->
   if !req.user or !req.user.key or !req.body => return aux.r400 res
   if !req.params.key => return aux.r400 res
   {name, callback, avatar} = req.body{name, callback, avatar}
-  io.query("update app set (name, callback, avatar) = ($1, $2, $3) where key = $4",
-  [name, callback, avatar, +req.params.key])
-    .then -> io.query "select app_id, app_secret, callback from app where key = $1", [+req.params.key]
+  if !check-app {name, callback} => return aux.r400 res
+  io.query(
+  "update app set (name, callback, avatar) = ($1, $2, $3) where key = $4 and owner = $5 and deleted is not true returning app_id, app_secret"
+  [name, callback, avatar, +req.params.key, req.user.key])
     .then (r={}) ->
       if !r.rows or !r.rows.length => return aux.reject 404
       item = r.rows.0
@@ -87,6 +96,7 @@ api.put \/me/jothon-app/:key, (req, res) ->
 api.post \/me/jothon-app/, (req, res) ->
   if !req.user or !req.user.usepasswd or !req.body => return aux.r400 res
   {name, callback, avatar} = req.body{name, callback, avatar}
+  if !check-app {name, callback} => return aux.r400 res
   key = crypto.randomBytes 48
   iv = crypto.randomBytes 48
   (e,key) <- crypto.pbkdf2 key, iv, 100000, 32, 'sha512'
