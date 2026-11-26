@@ -26,7 +26,7 @@
     "pug": "^3.0.1",
     "require-reload": "^0.2.2",
     "stylus": "^0.54.5",
-    "@zbryikt/template": "^2.3.45",
+    "@zbryikt/template": "^2.5.0",
     "uglify-js": "^3.5.11",
     "uglifycss": "0.0.29"
   }
