@@ -14,8 +14,11 @@ ret = (config) ->
       adapter: (name) -> @ <<< {name}
     user: do
       # store whole object ( no serialization )
-      serialize: (user={}) -> bluebird.resolve( user or {} )
-      deserialize: (v) ~> bluebird.resolve( v or {})
+      serialize: (user={}) -> bluebird.resolve( ({} <<< (user or {})) <<< {password: undefined} )
+      deserialize: (v) ~>
+        v = v or {}
+        delete v.password
+        bluebird.resolve v
 
       # store only key
       #serialize: (user={}) -> bluebird.resolve( user.key or 0 )
@@ -113,7 +116,11 @@ ret = (config) ->
         .catch -> return null
     find: (id) ->
       io.query "select * from oidcmodel where id = $1", [id]
-        .then (r = {}) -> return r.[]rows.0.payload
+        .then (r = {}) ->
+          if !(row = r.[]rows.0) or !row.payload => return null
+          # oidc-provider checks payload.consumed to reject reused authorization codes / tokens
+          if row.consumed => return {} <<< row.payload <<< {consumed: Math.floor(new Date(row.consumed).getTime! / 1000)}
+          return row.payload
         .catch -> return null
     consume: (id) ->
       io.query "update oidcmodel set consumed = now() where id = $1", [id]

@@ -3,7 +3,7 @@ require! <[express body-parser express-session connect-multiparty oidc-provider]
 require! <[passport passport-local passport-facebook passport-google-oauth20]>
 require! <[nodemailer nodemailer-smtp-transport csurf require-reload]>
 require! <[../config/keys/openid-keystore.json]>
-require! <[./aux ./watch]>
+require! <[./aux ./watch ./throttle]>
 require! 'uglify-js': uglify-js, LiveScript: lsc
 reload = require-reload require
 colors = require \colors/safe
@@ -171,22 +171,35 @@ backend = do
         return null
       return null
 
+    # consent is remembered per user and per client, and only covers the scopes the user agreed to.
+    consent-key = (req, details) -> "#{req.user.key}:#{details.{}params.client_id}"
+    scopes-of = -> "#{it or ''}".split(/\s+/).filter(-> it)
+    csrf-protection = if config.usedb => csurf! else (req, res, next) -> next!
+
     app.get \/openid/i/:grant, (req, res) ->
       oidc.interactionDetails(req).then (details) ->
         if !req.user => return res.render \auth/index.pug
-        if !req.session.{}oidc.consent => return res.render \auth/consent/index.pug, {details}
+        granted = scopes-of req.session.{}oidc.{}consents[consent-key req, details]
+        requested = scopes-of(details.{}params.scope or 'openid')
+        if !granted.length or requested.filter(-> !(it in granted)).length =>
+          return res.render \auth/consent/index.pug, {details}
         ret = do
           login: account: req.user.key, acr: '1', remember: true, ts: Math.floor(new Date!getTime! * 0.001)
-          consent: scope: req.session.{}oidc.consent or 'openid'
+          consent: scope: requested.join(' ')
         oidc.interactionFinished(req, res, ret)
 
     app.get \/openid/i/:grant/login, (req, res) ->
       if !req.user => return res.render \auth/index
       res.redirect "/openid/i/#{req.params.grant}"
 
-    app.post \/openid/i/:grant/consent, (req, res) ->
-      req.session.{}oidc.consent = req.{}body.consent or 'openid'
-      res.send!
+    app.post \/openid/i/:grant/consent, csrf-protection, (req, res) ->
+      if !req.user => return aux.r403 res
+      oidc.interactionDetails(req)
+        .then (details) ->
+          if !details or !details.{}params.client_id => return aux.r400 res
+          req.session.{}oidc.{}consents[consent-key req, details] = details.params.scope or 'openid'
+          res.send!
+        .catch -> aux.r400 res
 
     app.use \/openid/, oidc.callback
 
@@ -198,8 +211,9 @@ backend = do
       api: express.Router!
 
     app.use "/u", router.user
+    auth-throttle = throttle.limit {strategy: \hard, limit: 20, upper-delta: 600}, _
     router.user
-      ..post \/signup, (req, res) ->
+      ..post \/signup, auth-throttle (req, res) ->
         {email,displayname, passwd, config} = req.body{email,displayname, passwd, config}
         if !email or !displayname or passwd.length < 4 => return aux.r400 res
         authio.user.create email, passwd, true, {displayname}, (config or {})
@@ -210,13 +224,13 @@ backend = do
             #console.log "[CREATE USER] Failed due to: ", (it or "").toString!substring(0,220)
             #console.log "        --->  user: ", email, " / ", displayname
             res.redirect \/u/403; return null
-      ..post \/login, passport.authenticate \local, do
+      ..post \/login, auth-throttle passport.authenticate \local, do
         successRedirect: \/u/200
         failureRedirect: \/u/403
 
     app.use "/e", extapi!
     if config.usedb =>
-      backend.csrfProtection = csurf!
+      backend.csrfProtection = csrf-protection
       app.use backend.csrfProtection
 
     app.get \/js/global.js, (backend.csrfProtection or (req,res,next)->next!), (req, res) ->
